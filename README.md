@@ -41,9 +41,17 @@ The examples use `203.0.113.10` for the IP address of the server and `builder.ex
 
 ### 1. Install Docker
 
+Connect to the server:
+
 ```sh
 ssh root@203.0.113.10
-curl -fsSL https://get.docker.com | sh
+```
+
+Then run the official install script on the server, and check that Docker Compose is there:
+
+```sh
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
 docker compose version
 ```
 
