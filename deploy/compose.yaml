@@ -1,0 +1,79 @@
+# Runs Build Killah from the public image. This file and .env are all you need.
+# Usage: save .env.example as .env next to this file, fill it in, then run: docker compose up -d
+name: build-killah
+
+services:
+  builder:
+    image: ghcr.io/lionaruc/build-killah:${BUILDER_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      docker:
+        condition: service_healthy
+    # "raw" takes values literally, so a $ in a password is safe.
+    env_file:
+      - path: .env
+        format: raw
+    environment:
+      PUBLIC_URL: https://${DOMAIN:?Set DOMAIN in .env}
+      DOCKER_HOST: unix:///run/builder/docker.sock
+      DOCKER_DEDICATED: "true"
+    ports:
+      # Only reachable from the server itself. Caddy below, or your own reverse proxy, gives access from outside.
+      - "127.0.0.1:${HOST_PORT:-3000}:3000"
+    volumes:
+      - ${STORAGE_PATH:-./storage}/data:/data
+      - docker-socket:/run/builder
+    # Lets running builds stop cleanly.
+    stop_grace_period: 60s
+
+  # A separate Docker daemon for builds. Images and build cache go to STORAGE_PATH, and builds
+  # cannot see the other containers on this server.
+  docker:
+    image: docker:29-dind
+    restart: unless-stopped
+    privileged: true
+    command: ["dockerd", "--host=unix:///var/run/docker.sock", "--host=unix:///run/builder/docker.sock"]
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    volumes:
+      - ${STORAGE_PATH:-./storage}/docker:/var/lib/docker
+      - docker-socket:/run/builder
+    healthcheck:
+      test: ["CMD", "docker", "--host=unix:///run/builder/docker.sock", "info"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # Gets a certificate for DOMAIN. Turn it off with ENABLE_CADDY=0.
+  caddy:
+    image: caddy:2-alpine
+    scale: ${ENABLE_CADDY:-1}
+    restart: unless-stopped
+    depends_on: [builder]
+    ports:
+      - "80:80"
+      - "443:443"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy-data:/data
+
+configs:
+  caddyfile:
+    content: |
+      ${DOMAIN} {
+        encode zstd gzip
+        header Strict-Transport-Security max-age=31536000
+        request_body {
+          max_size 25MiB
+        }
+        reverse_proxy builder:3000 {
+          lb_try_duration 15s
+        }
+      }
+
+volumes:
+  docker-socket:
+  caddy-data:

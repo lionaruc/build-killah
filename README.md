@@ -21,6 +21,7 @@ Use it as a self-hosted GitHub Actions alternative for private repositories, lar
 - **Live logs and build results on GitHub.** Each commit and pull request shows a status that links to its build.
 - **A build queue** with a limit on how many builds run at once.
 - **Automatic cleanup** of unused images, build cache and old logs, so the disk does not fill up.
+- **A ready-made image.** Download two files, fill in three values, and run `docker compose up -d`.
 - **HTTPS included.** The bundled Caddy gets and renews the certificate. You can also use your own reverse proxy.
 
 The web interface calls itself Builder.
@@ -87,42 +88,39 @@ ufw enable
 
 Do not open port 3000. The service listens there on `127.0.0.1` only, and Caddy forwards to it.
 
-### 4. Get the code and set the values
+### 4. Start it
+
+Download the compose file and the settings file. They use the public image `ghcr.io/lionaruc/build-killah`, for amd64 and arm64:
 
 ```sh
-git clone https://github.com/lionaruc/build-killah.git /opt/build-killah
-cd /opt/build-killah
-cp .env.example deploy.env
-chmod 600 deploy.env
+mkdir -p /opt/build-killah && cd /opt/build-killah
+curl -fsSLO https://raw.githubusercontent.com/lionaruc/build-killah/main/deploy/compose.yaml
+curl -fsSL https://raw.githubusercontent.com/lionaruc/build-killah/main/deploy/.env.example -o .env
+chmod 600 .env
 openssl rand -hex 32     # use the output as APP_SECRET
-nano deploy.env
+nano .env
 ```
 
-Fill in at least these values, without quotes:
+Set `DOMAIN`, `ADMIN_PASSWORD` and `APP_SECRET`, without quotes around the values. Then start it:
 
-```ini
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=<a long password>
-APP_SECRET=<the output of openssl>
-GITHUB_TOKEN=<your token, or add it later on the Settings page>
-PUBLIC_URL=https://builder.example.com
-STORAGE_PATH=/opt/build-killah/storage
-MAX_CONCURRENT_BUILDS=1
+```sh
+docker compose up -d
+docker compose ps
 ```
+
+Open `https://builder.example.com` and log in. The bundled Caddy gets the certificate for `DOMAIN`.
 
 `STORAGE_PATH` holds the images, the build cache, the logs and the database, so put it on your largest disk. Raise
 `MAX_CONCURRENT_BUILDS` if the server has several cores and enough memory.
 
-### 5. Set up Caddy
+If the page does not load, look at `docker compose logs caddy` and `docker compose logs builder`. Until the DNS record works, you can
+use a tunnel: `ssh -L 3000:localhost:3000 root@203.0.113.10`, then open `http://localhost:3000` in Chrome or Firefox. Safari does not
+keep the login cookie without HTTPS.
 
-**With the bundled Caddy**, put your host name in [`caddy.json`](caddy.json). It must match `PUBLIC_URL`:
+### Use your own reverse proxy
 
-```sh
-sed -i 's/builder.example.com/builder.your-domain.com/' caddy.json
-```
-
-**With a Caddy that already runs on the server**, set `ENABLE_CADDY=0` in `deploy.env` and add this to your Caddyfile. The same file is
-in [`examples/Caddyfile`](examples/Caddyfile):
+If Caddy already runs on the server, set `ENABLE_CADDY=0` and add this to your Caddyfile. The same file is in
+[`examples/Caddyfile`](examples/Caddyfile):
 
 ```caddyfile
 builder.example.com {
@@ -136,32 +134,37 @@ builder.example.com {
 
 nginx, Traefik and other proxies work too. Forward to `127.0.0.1:3000`, and allow request bodies of 25 MB for webhooks.
 
-### 6. Start it
-
-```sh
-docker compose up -d --build
-docker compose ps
-```
-
-The first start builds the image on the server and takes a few minutes. Then open `https://builder.example.com` and log in.
-
-If the page does not load, look at `docker compose logs caddy` and `docker compose logs builder`. Until the DNS record works, you can
-use a tunnel: `ssh -L 3000:localhost:3000 root@203.0.113.10`, then open `http://localhost:3000` in Chrome or Firefox. Safari does not
-keep the login cookie without HTTPS.
-
 ### Update and back up
 
 ```sh
 cd /opt/build-killah
-git pull
+docker compose pull
+docker compose up -d
+```
+
+To stay on one version, set `BUILDER_VERSION`, for example `0.1.0`. An update restarts the service, which cancels running builds;
+queued ones continue.
+
+Back up `.env` and the `data` folder in `STORAGE_PATH`. Without `APP_SECRET`, the stored secrets cannot be read. The rest of
+`STORAGE_PATH` is images and cache.
+
+### Or build the image from source
+
+Use this instead of step 4 if you want to change the code. The files in the main folder build the image on your server. They read
+`deploy.env` instead of `.env`, and Caddy uses [`caddy.json`](caddy.json):
+
+```sh
+git clone https://github.com/lionaruc/build-killah.git /opt/build-killah
+cd /opt/build-killah
+cp .env.example deploy.env
+chmod 600 deploy.env
+nano deploy.env          # set ADMIN_PASSWORD, APP_SECRET and PUBLIC_URL
+sed -i 's/builder.example.com/builder.your-domain.com/' caddy.json
 docker compose up -d --build
 ```
 
-If Git refuses to pull because you changed `caddy.json`, run `git stash`, `git pull` and `git stash pop`. An update restarts the
-service, which cancels running builds; queued ones continue.
-
-Back up `deploy.env` and the `data` folder in `STORAGE_PATH`. Without `APP_SECRET`, the stored secrets cannot be read. The rest of
-`STORAGE_PATH` is images and cache.
+The host name in `caddy.json` must match `PUBLIC_URL`. To update, run `git pull` and `docker compose up -d --build`. If Git refuses to
+pull because you changed `caddy.json`, run `git stash`, `git pull` and `git stash pop`.
 
 ## GitHub token
 
@@ -175,7 +178,7 @@ want to build, and give it these repository permissions:
 | Commit statuses | Read and write | Showing the build result next to each commit |
 | Webhooks | Read and write | The **Install webhook** button (optional) |
 
-Set it as `GITHUB_TOKEN` in `deploy.env`, or save it on the Settings page. A token saved there wins.
+Set it as `GITHUB_TOKEN` in `.env`, or save it on the Settings page. A token saved there wins.
 
 For repositories of an organization, make the organization the resource owner of the token. A classic token with the `repo` scope also
 works, but it reaches every repository that your account can open.
@@ -281,27 +284,29 @@ longer than on a bigger server. Check the current price, specifications and tran
 
 ## Settings
 
-Set these in `deploy.env`, then run `docker compose up -d`.
+Set these in `.env`, or in `deploy.env` if you build from source. Then run `docker compose up -d`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `ADMIN_USERNAME` | `admin` | Admin login |
 | `ADMIN_PASSWORD` | | Admin login, required, at least 8 characters |
 | `APP_SECRET` | | Encryption key, required. If you change it, stored values cannot be read |
+| `DOMAIN` | | Ready-made image only, required. Host name of the service. It also sets `PUBLIC_URL` |
 | `PUBLIC_URL` | | Address of the service, for webhooks and links on GitHub |
 | `GITHUB_TOKEN` | | Personal access token. A token saved in the web interface wins |
 | `STORAGE_PATH` | `./storage` | Where all data goes |
 | `ENABLE_CADDY` | `1` | `0` leaves out Caddy |
 | `HOST_PORT` | `3000` | Local port for your own reverse proxy |
-| `BUILDER_IMAGE` | `build-killah:local` | Image to run, if you publish your own |
-| `MAX_CONCURRENT_BUILDS` | `1`; `.env.example` sets `2` | Builds that run at once. The value on the Settings page wins |
+| `BUILDER_VERSION` | `latest` | Ready-made image only. Version to run |
+| `BUILDER_IMAGE` | `build-killah:local` | Source folder only. Image to run, if you publish your own |
+| `MAX_CONCURRENT_BUILDS` | `1`; the source `.env.example` sets `2` | Builds that run at once. The value on the Settings page wins |
 | `BUILD_TIMEOUT_MINUTES` | `360` | Longer builds are cancelled |
 | `MIN_FREE_DISK_GB` | `20` | Below this, a cleanup also runs before a build. `0` turns it off |
 | `RUNNER_IMAGE` | `catthehacker/ubuntu:act-latest` | Image that jobs run in |
 
 ### Publish your own image
 
-You can build the image elsewhere and only pull it on the server:
+If you changed the code, you can build the image elsewhere and only pull it on the server:
 
 ```sh
 docker login
@@ -344,7 +349,7 @@ Workflows can control the Docker daemon that runs them, as they need it to build
 daemon of their own, separate from the other containers on the server. That daemon runs privileged, so only add repositories that you
 trust, and preferably use a server that runs nothing else.
 
-Never commit `deploy.env`. The `.gitignore` file already leaves it out.
+Never commit `.env` or `deploy.env`. The `.gitignore` file already leaves them out.
 
 ## Development
 
