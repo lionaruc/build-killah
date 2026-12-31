@@ -1,0 +1,9 @@
+# For a Caddy that already runs on the server. Set ENABLE_CADDY=0 in deploy.env, add this block to
+# /etc/caddy/Caddyfile, change the host name, and run: sudo systemctl reload caddy
+builder.example.com {
+	encode zstd gzip
+	request_body {
+		max_size 25MiB
+	}
+	reverse_proxy 127.0.0.1:3000
+}

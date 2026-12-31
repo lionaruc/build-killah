@@ -1,0 +1,63 @@
+# The services. compose.yaml loads this file with the values from deploy.env.
+
+services:
+  builder:
+    # Built from this folder. To use an image that you published, set BUILDER_IMAGE in deploy.env.
+    build: .
+    image: ${BUILDER_IMAGE:-build-killah:local}
+    restart: unless-stopped
+    depends_on:
+      docker:
+        condition: service_healthy
+    # The settings and secrets. "raw" takes values literally, so a $ in a password is safe.
+    env_file:
+      - path: deploy.env
+        format: raw
+    environment:
+      DOCKER_HOST: unix:///run/builder/docker.sock
+      DOCKER_DEDICATED: "true"
+    ports:
+      # Only reachable from the server itself. Use Caddy below, or your own reverse proxy, for access from outside.
+      - "127.0.0.1:${HOST_PORT:-3000}:3000"
+    volumes:
+      - ${STORAGE_PATH:-./storage}/data:/data
+      - docker-socket:/run/builder
+    # Lets running builds stop cleanly.
+    stop_grace_period: 60s
+
+  # A separate Docker daemon for builds. Images and build cache go to STORAGE_PATH, and builds
+  # cannot see the other containers on this server.
+  docker:
+    image: docker:29-dind
+    restart: unless-stopped
+    privileged: true
+    command: ["dockerd", "--host=unix:///var/run/docker.sock", "--host=unix:///run/builder/docker.sock"]
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    volumes:
+      - ${STORAGE_PATH:-./storage}/docker:/var/lib/docker
+      - docker-socket:/run/builder
+    healthcheck:
+      test: ["CMD", "docker", "--host=unix:///run/builder/docker.sock", "info"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # Gets a certificate for the host name in caddy.json. Turn it off with ENABLE_CADDY=0.
+  caddy:
+    image: caddy:2-alpine
+    scale: ${ENABLE_CADDY:-1}
+    restart: unless-stopped
+    depends_on: [builder]
+    command: ["caddy", "run", "--config", "/etc/caddy/caddy.json"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy.json:/etc/caddy/caddy.json:ro
+      - caddy-data:/data
+
+volumes:
+  docker-socket:
+  caddy-data:

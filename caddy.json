@@ -1,0 +1,44 @@
+{
+  "logging": {
+    "logs": {
+      "default": { "level": "INFO" }
+    }
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "builder": {
+          "listen": [":443"],
+          "logs": {},
+          "routes": [
+            {
+              "match": [{ "host": ["builder.example.com"] }],
+              "handle": [
+                {
+                  "handler": "headers",
+                  "response": {
+                    "set": { "Strict-Transport-Security": ["max-age=31536000"] },
+                    "delete": ["Server"],
+                    "deferred": true
+                  }
+                },
+                { "handler": "request_body", "max_size": 26214400 },
+                {
+                  "handler": "encode",
+                  "encodings": { "zstd": {}, "gzip": {} },
+                  "prefer": ["zstd", "gzip"]
+                },
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [{ "dial": "builder:3000" }],
+                  "load_balancing": { "try_duration": "15s" }
+                }
+              ],
+              "terminal": true
+            }
+          ]
+        }
+      }
+    }
+  }
+}

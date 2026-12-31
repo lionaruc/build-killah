@@ -1,0 +1,6 @@
+# Usage: copy .env.example to deploy.env, fill it in, then run: docker compose up -d --build
+name: build-killah
+
+include:
+  - path: stack.yaml
+    env_file: deploy.env
